@@ -1,10 +1,15 @@
-"""Shared fixtures. No mocks."""
+"""Shared fixtures: real git repositories and a real Temporal dev server. No mocks."""
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+FAKE_AGENT = Path(__file__).parent / "fake_agent.py"
+GATE = "test ! -e GATE_FAIL"
 
 
 @pytest.fixture(autouse=True)
@@ -19,3 +24,28 @@ def dar_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }.items():
         monkeypatch.setenv(key, value)
     return home
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return proc.stdout.strip()
+
+
+@pytest.fixture
+def origin(tmp_path: Path) -> str:
+    """A bare repo with one commit on main containing README.md and .dar.yaml."""
+    bare = tmp_path / "origin.git"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(bare))
+    seed = tmp_path / "seed"
+    git("clone", "--quiet", str(bare), str(seed))
+    (seed / "README.md").write_text("hello\n")
+    (seed / ".dar.yaml").write_text(f"quality_gate: '{GATE}'\nmodel: sonnet\nmax_turns: 5\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "--quiet", "-m", "init", cwd=seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    return str(bare)
+
+
+@pytest.fixture
+def fake_agent_cmd() -> list[str]:
+    return [sys.executable, str(FAKE_AGENT)]
