@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Installed with: git config core.hooksPath scripts/hooks
+set -euo pipefail
+exec uv run python scripts/check_all.py
