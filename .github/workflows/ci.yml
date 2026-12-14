@@ -23,3 +23,17 @@ jobs:
       - name: Show logs of failed checks
         if: failure()
         run: tail -n 60 .check-logs/*.log
+
+  sandbox-image:
+    name: sandbox image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the runner image
+        run: docker build -t durable-agent-runner:local .
+      - name: Runner starts and rejects missing settings
+        run: |
+          set +e
+          docker run --rm durable-agent-runner:local
+          code=$?
+          test "$code" -eq 1
