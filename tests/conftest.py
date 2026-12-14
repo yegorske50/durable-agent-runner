@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import uuid
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
+from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.testing import WorkflowEnvironment
 
 FAKE_AGENT = Path(__file__).parent / "fake_agent.py"
 GATE = "test ! -e GATE_FAIL"
@@ -49,3 +54,23 @@ def origin(tmp_path: Path) -> str:
 @pytest.fixture
 def fake_agent_cmd() -> list[str]:
     return [sys.executable, str(FAKE_AGENT)]
+
+
+@pytest.fixture
+async def temporal_env() -> AsyncIterator[WorkflowEnvironment]:
+    """A real Temporal dev server (the `temporal` CLI if installed, else downloaded)."""
+    existing = shutil.which("temporal")
+    env = await WorkflowEnvironment.start_local(
+        data_converter=pydantic_data_converter,
+        dev_server_existing_path=existing,
+        dev_server_extra_args=["--log-level", "error"],
+    )
+    try:
+        yield env
+    finally:
+        await env.shutdown()
+
+
+@pytest.fixture
+def task_queue() -> Iterator[str]:
+    yield f"test-{uuid.uuid4().hex[:8]}"

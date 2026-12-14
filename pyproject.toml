@@ -7,9 +7,14 @@ requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
     "claude-agent-sdk>=0.1",
+    "temporalio>=1.9",
+    "typer>=0.12",
     "pydantic>=2.6",
     "pyyaml>=6",
 ]
+
+[project.scripts]
+dar = "durable_agent_runner.cli:app"
 
 [build-system]
 requires = ["hatchling"]
