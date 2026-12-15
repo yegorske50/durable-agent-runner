@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from ..config import ProjectConfig
+from ..seeds import PlanStep
+
 TASK_QUEUE = "durable-agent-runner"
 DeliverMode = Literal["pr", "plan_branch", "none"]
 
@@ -17,9 +20,8 @@ class RunInput:
     base_branch: str = "main"
     sandboxed: bool = True
     deliver: DeliverMode = "pr"
-    plan_id: str | None = None
-    step_id: str | None = None
-    title: str | None = None
+    plan: str | None = None
+    seed_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,11 +30,7 @@ class Prepared:
     run_dir: str
     base_sha: str
     branch: str
-    quality_gate: str
-    model: str
-    max_turns: int
-    max_budget_usd: float | None
-    extra_instructions: str
+    config: ProjectConfig
     started_at: str
 
 
@@ -45,10 +43,10 @@ class AgentOutcome:
 
 @dataclass(frozen=True)
 class Delivered:
+    ok: bool
+    reason: str
     pr_url: str | None = None
     merged_into: str | None = None
-    ok: bool = True
-    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -57,43 +55,41 @@ class RunOutput:
     outcome: str
     reason: str
     branch: str
+    delivered: bool = False
     pr_url: str | None = None
     merged_into: str | None = None
-    delivered: bool = False
-
-
-@dataclass(frozen=True)
-class PlanStepInput:
-    id: str
-    title: str
-    task: str
 
 
 @dataclass(frozen=True)
 class PlanInput:
-    plan_id: str
-    title: str
+    plan: str
     source: str
-    steps: list[PlanStepInput]
     base_branch: str = "main"
     sandboxed: bool = True
     open_pr: bool = True
 
 
+@dataclass(frozen=True)
+class NextStep:
+    """What the plan should do next: run ``step``, or stop with ``open_left`` issues."""
+
+    step: PlanStep | None
+    open_left: int
+
+
 @dataclass
 class StepStatus:
-    step_id: str
+    seed_id: str
     title: str
-    state: str = "pending"
-    run_id: str | None = None
+    run_id: str
+    state: Literal["running", "completed", "blocked"] = "running"
     reason: str = ""
 
 
 @dataclass(frozen=True)
 class PlanOutput:
-    plan_id: str
+    plan: str
     status: Literal["succeeded", "blocked"]
     reason: str
-    blocked_step: str | None = None
     pr_url: str | None = None
     steps: list[StepStatus] = field(default_factory=list)

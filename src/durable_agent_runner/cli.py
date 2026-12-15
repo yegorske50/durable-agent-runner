@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -19,16 +20,25 @@ from .config import ConfigError
 from .events import EventFormatError, read_events
 from .gitops import GitError
 from .outcomes import RunResult
-from .plan import PlanError, load_plan
-from .workflows.models import TASK_QUEUE, PlanInput, PlanOutput, PlanStepInput, RunInput, RunOutput
+from .seeds import SeedsError
+from .workflows.models import TASK_QUEUE, PlanInput, PlanOutput, RunInput, RunOutput
 from .workflows.plan_workflow import PlanRunWorkflow
 from .workflows.run_workflow import AgentRunWorkflow
 
 app = typer.Typer(help="Fault-tolerant orchestration for AI coding agents.", no_args_is_help=True)
-plan_app = typer.Typer(help="Multi-step plans.", no_args_is_help=True)
+plan_app = typer.Typer(help="Multi-step plans, stored as seeds issues.", no_args_is_help=True)
 app.add_typer(plan_app, name="plan")
 
-KNOWN_ERRORS = (ConfigError, PlanError, GitError, EventFormatError, RPCError, RuntimeError, OSError)
+KNOWN_ERRORS = (
+    ConfigError,
+    SeedsError,
+    GitError,
+    EventFormatError,
+    RPCError,
+    RuntimeError,
+    OSError,
+)
+PLAN_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 def _fail(message: str) -> typer.Exit:
@@ -103,23 +113,19 @@ def run(
 
 @plan_app.command("run")
 def plan_run(
-    plan_file: Annotated[Path, typer.Argument(help="Plan YAML file")],
     source: Annotated[str, typer.Argument(help="Git URL or local path of the target repo")],
+    plan: Annotated[str, typer.Argument(help="Seeds label whose open issues are the steps")],
     base: Annotated[str, typer.Option(help="Branch the plan starts from")] = "main",
     no_sandbox: Annotated[bool, typer.Option("--no-sandbox")] = False,
     no_pr: Annotated[bool, typer.Option("--no-pr", help="Don't open the final PR")] = False,
     wait: Annotated[bool, typer.Option(help="Wait for the result")] = False,
 ) -> None:
-    """Start a plan, or resume a blocked one (finished steps are skipped)."""
-    try:
-        plan = load_plan(plan_file)
-    except PlanError as exc:
-        raise _fail(str(exc)) from None
+    """Start a plan, or resume a blocked one (closed issues are never re-run)."""
+    if not PLAN_NAME.match(plan):
+        raise _fail(f"plan name {plan!r} must be lowercase letters, digits and dashes")
     inp = PlanInput(
-        plan_id=plan.id,
-        title=plan.title,
+        plan=plan,
         source=_source(source),
-        steps=[PlanStepInput(s.id, s.title, s.task) for s in plan.steps],
         base_branch=base,
         sandboxed=not no_sandbox,
         open_pr=not no_pr,
@@ -130,29 +136,29 @@ def plan_run(
         handle = await client.start_workflow(
             PlanRunWorkflow.run,
             inp,
-            id=f"plan-{plan.id}",
+            id=f"plan-{plan}",
             task_queue=TASK_QUEUE,
             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
         )
         return await handle.result() if wait else None
 
-    typer.echo(f"plan-{plan.id}")
+    typer.echo(f"plan-{plan}")
     out = asyncio.run(go())
     if out is not None:
         typer.echo(f"{out.status}: {out.reason}" + (f"\n{out.pr_url}" if out.pr_url else ""))
 
 
 @plan_app.command("status")
-def plan_status(plan_id: str) -> None:
-    """Show each step's state for a running or finished plan."""
+def plan_status(plan: str) -> None:
+    """Steps this plan execution has run so far (`sd list --label <plan> --all` shows all)."""
     client = _client()
 
     async def go() -> list[Any]:
-        handle = client.get_workflow_handle(f"plan-{plan_id}")
+        handle = client.get_workflow_handle(f"plan-{plan}")
         return list(await handle.query(PlanRunWorkflow.status))
 
     for step in asyncio.run(go()):
-        typer.echo(f"{step.step_id:<20} {step.state:<10} {step.run_id or '-':<24} {step.reason}")
+        typer.echo(f"{step.seed_id:<16} {step.state:<10} {step.run_id:<26} {step.title}")
 
 
 @app.command()

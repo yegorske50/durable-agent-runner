@@ -61,7 +61,7 @@ def build_worker(
             runs.cleanup,
             plans.new_run_id,
             plans.ensure_plan_branch,
-            plans.completed_steps,
+            plans.next_step,
             plans.open_plan_pr,
         ],
     )

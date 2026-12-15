@@ -82,10 +82,6 @@ def docker_run_argv(
     return argv
 
 
-def build_image_argv(context: Path, image: str = IMAGE) -> list[str]:
-    return ["docker", "build", "-t", image, "-f", str(context / "Dockerfile"), str(context)]
-
-
 def stop(run_id: str, suffix: str = "agent", timeout_s: int = 10) -> None:
     """Stop a running container; a container that is already gone is not an error."""
     subprocess.run(

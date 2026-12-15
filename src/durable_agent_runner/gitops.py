@@ -46,9 +46,7 @@ def clone_for_run(source: str, base_branch: str, run_id: str, dest: Path) -> str
     if not (dest / ".git").exists():
         if dest.exists():
             shutil.rmtree(dest)
-        run_git(["clone", "--quiet", "--branch", base_branch, source, str(dest)])
-        run_git(["config", "user.name", AGENT_NAME], cwd=dest)
-        run_git(["config", "user.email", AGENT_EMAIL], cwd=dest)
+        _clone(source, base_branch, dest)
         run_git(["switch", "--quiet", "-c", run_branch(run_id)], cwd=dest)
     return run_git(["rev-parse", f"origin/{base_branch}"], cwd=dest)
 
@@ -71,10 +69,14 @@ def remote_branch_exists(source: str, branch: str) -> bool:
 
 @contextmanager
 def temporary_clone(source: str, branch: str) -> Iterator[Path]:
-    """A throwaway clone of one branch, for host-side bookkeeping commits."""
+    """A throwaway clone of one branch, for host-side work like reading the plan."""
     with tempfile.TemporaryDirectory(prefix="dar-") as tmp:
         dest = Path(tmp) / "repo"
-        run_git(["clone", "--quiet", "--branch", branch, source, str(dest)])
-        run_git(["config", "user.name", AGENT_NAME], cwd=dest)
-        run_git(["config", "user.email", AGENT_EMAIL], cwd=dest)
+        _clone(source, branch, dest)
         yield dest
+
+
+def _clone(source: str, branch: str, dest: Path) -> None:
+    run_git(["clone", "--quiet", "--branch", branch, source, str(dest)])
+    run_git(["config", "user.name", AGENT_NAME], cwd=dest)
+    run_git(["config", "user.email", AGENT_EMAIL], cwd=dest)

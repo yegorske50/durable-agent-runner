@@ -1,6 +1,5 @@
 # Copy to .dar.yaml at the root of the repo you want the agent to work on.
 quality_gate: "pytest -q && ruff check ."   # must pass inside the sandbox for a run to succeed
-base_branch: main
 model: sonnet
 max_turns: 40
 # max_budget_usd: 2.0                       # optional per-run spend cap

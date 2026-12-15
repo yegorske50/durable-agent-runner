@@ -8,11 +8,13 @@ symlink to this file, so every agent harness reads the same rules.
 Durable Agent Runner runs multi-step coding plans with Claude Code. Each step
 runs in its own Docker container against its own clone of the target repo.
 Temporal workflows make runs survive worker crashes and API usage limits, and
-resume a plan at the failed step without re-running finished ones.
+resume a plan at the failed step without re-running finished ones. Plans are
+seeds issues (`sd`); lessons that carry between steps are mulch records (`ml`).
 
 ## Commands
 
 ```bash
+bun install -g @os-eco/seeds-cli@0.7.0 @os-eco/mulch-cli@0.11.0   # sd, ml
 uv sync                                   # install from uv.lock
 uv run python scripts/check_all.py        # the quality gate: run before every commit
 uv run pytest -q tests/test_<area>.py     # one area's tests while working
@@ -39,11 +41,17 @@ When a check fails, read `.check-logs/<check>.log` instead of rerunning blind.
   randomness, no file or network access.
 - `classify.py` is a pure function from run facts to an outcome.
 - `delivery.py` is the only module that pushes; agents never get push credentials.
+  It merges a finished step into the plan branch and closes its issue in one push.
+- `seeds.py` is the only module that runs `sd`. A plan is a seeds label; its
+  steps are the label's open issues, ordered by `sd dep`. Never store plan
+  progress anywhere else.
+- `runner.py` is the only code that runs `ml`: it adds `ml prime` to the
+  system prompt when the target repo has `.mulch/`.
 
 ## Conventions
 
 - Python 3.12+, `mypy --strict`, full type hints on every public function.
-- Every value crossing a boundary (events, result.json, .dar.yaml, plan files)
+- Every value crossing a boundary (events, result.json, .dar.yaml)
   is one pydantic model defined in one module. Import it; never redeclare it.
 - Fail loudly: each module raises its own named error; no bare `except`, no
   silent fallback.
@@ -52,8 +60,9 @@ When a check fails, read `.check-logs/<check>.log` instead of rerunning blind.
 ## Testing rules
 
 - No mocks of this project's code. Tests use real git repositories in
-  `tmp_path`, a real Temporal dev server, and `tests/fake_agent.py`, a scripted
-  program that speaks the same protocol as the real runner.
+  `tmp_path`, the real `sd` and `ml` CLIs, a real Temporal dev server, and
+  `tests/fake_agent.py`, a scripted program that speaks the same protocol as
+  the real runner.
 - Tests never call the Anthropic API or GitHub.
 - Name tests by behaviour: `test_<verb>_<what>`.
 

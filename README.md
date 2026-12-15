@@ -1,18 +1,20 @@
 # Durable Agent Runner
 
-Fault-tolerant orchestration for AI coding agents. Hand it a repo and a
-multi-step plan; it runs each step with Claude Code in its own Docker
-container, checks the result, and merges it into one branch for review.
-Temporal makes the whole thing durable: a crashed worker, a closed laptop or
-an API usage limit pauses the work instead of losing it, and a failed plan
-resumes at the failed step without re-running finished ones.
+Fault-tolerant orchestration for AI coding agents. Write a plan as a few
+[seeds](https://github.com/jayminwest/seeds) issues; it runs each step with
+Claude Code in its own Docker container, checks the result with your repo's
+quality gate, and merges it into one branch for review. Temporal makes it
+durable: a crashed worker, a closed laptop or an API usage limit pauses the
+work instead of losing it, and a failed plan resumes at the failed step without
+re-running finished ones. Steps hand lessons to each other through
+[mulch](https://github.com/jayminwest/mulch).
 
 ```
-dar plan run examples/plan.yaml ~/code/my-repo --wait
-blocked: step storage (crashed): runner exited with code 1
-# fix the step, run the same command again:
-dar plan run examples/plan.yaml ~/code/my-repo --wait
-succeeded: all 3 steps completed
+dar plan run ~/code/my-repo expense-cli --wait
+blocked: my-repo-4f2a: crashed: runner exited with code 1
+# fix the cause, run the same command again:
+dar plan run ~/code/my-repo expense-cli --wait
+succeeded: 2 step(s) merged
 https://github.com/you/my-repo/pull/12
 ```
 
@@ -21,32 +23,51 @@ https://github.com/you/my-repo/pull/12
 ```mermaid
 flowchart LR
     CLI["dar CLI"] -->|start workflow| T[(Temporal)]
-    T --> W["worker service"]
-    subgraph W2 ["per step: AgentRunWorkflow"]
+    T --> PW["PlanRunWorkflow<br/>loop: sd ready → run → merge + sd close"]
+    PW --> RW
+    subgraph RW ["per step: AgentRunWorkflow"]
       P[prepare<br/>fresh clone] --> A[run_agent<br/>Docker + Claude Code]
       A --> G[run_gate<br/>repo's checks]
       G --> C[classify<br/>7 outcomes]
       C --> D[deliver<br/>merge / PR]
     end
-    W --> W2
     A -. JSONL events .-> E[(events.jsonl)]
     A -. heartbeat: session id .-> T
 ```
 
 | Piece | Job |
 |---|---|
-| `PlanRunWorkflow` | Runs steps in order as child workflows; stops at the first failure; skips steps already merged |
+| `PlanRunWorkflow` | Asks seeds for the next ready issue, runs it as a child workflow, repeats; stops at the first failure |
 | `AgentRunWorkflow` | One step: prepare → agent → quality gate → classify → deliver → clean up |
-| `runner.py` | Runs inside the container; drives Claude Code via the Agent SDK; prints one JSON event per line |
+| `runner.py` | Runs inside the container; adds `ml prime` lessons to the prompt; drives Claude Code via the Agent SDK; prints one JSON event per line |
 | `classify.py` | Pure function from git state + events to one of seven outcomes |
-| `delivery.py` | The only code that pushes: merges into `dar-plan/<id>` or opens a PR |
+| `delivery.py` | The only code that pushes: merges into `dar-plan/<plan>` and closes the issue, or opens a PR |
+| `seeds.py` | The only code that runs `sd`: next ready step, open count, close |
+
+### Plans are seeds issues
+
+A plan is a seeds **label**. Its steps are the open issues with that label,
+ordered by dependencies (`sd dep add B A` = B waits for A). See
+`examples/plan.sh`. The plan's progress is just issue status, and it lives in
+git: when a step's code is merged into the plan branch, its issue is closed in
+the same push. Code and progress can't disagree, and resuming needs no
+bookkeeping: closed issues are never "ready", so they're never re-run.
+
+### Lessons carry between steps (mulch)
+
+Each step starts in a fresh clone with a fresh Claude session, so it knows
+nothing the last step learned. If the repo has `.mulch/`, the runner adds the
+output of `ml prime` (the recorded lessons, failures first, within a token
+budget) to the system prompt and asks the agent to `ml record` anything the
+next step should know. The records are committed with the step's code, merged
+into the plan branch, and so are in the next step's clone.
 
 ### Durability, concretely
 
 - **Worker crash mid-step.** The agent activity heartbeats every event, and every 15 seconds while the agent is quiet. If the worker dies, the heartbeat times out (2 min) and Temporal retries the activity elsewhere. The heartbeat carries the Claude **session id**, so the retry resumes the same conversation in the same clone instead of starting over.
 - **API usage limit.** The runner turns the SDK's `RateLimitEvent` (status `rejected`, with a reset time) into a `rate_limited` event and exits 2. The activity raises a retryable `RateLimited` error whose `next_retry_delay` is **computed from the reset time** (plus a margin, clamped between a minimum and 6 hours), so Temporal sleeps until the limit resets instead of burning retries on a fixed backoff.
 - **Every other failure is non-retryable.** A crash, a failing gate or uncommitted work is classified, not retried, so a broken task can't loop and burn tokens.
-- **Plan resume.** Each finished step's merge commit and its entry in `.dar/plans/<id>.json` are pushed together to the plan branch. Re-running the plan reads that file and skips those steps.
+- **Plan resume.** Re-running the plan asks seeds again; closed issues are skipped.
 - **Cancel.** `dar cancel <run>` reaches the activity through its next heartbeat (throttled to at most 5 s), which stops the container. The outcome is `cancelled`.
 
 ### Outcomes
@@ -82,6 +103,8 @@ Exit codes: 0 finished, 2 rate limited, 1 anything else.
 ## Quick start
 
 Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Docker, git,
+[Bun](https://bun.sh) with seeds and mulch
+(`bun install -g @os-eco/seeds-cli@0.7.0 @os-eco/mulch-cli@0.11.0`),
 the [Temporal CLI](https://docs.temporal.io/cli), the GitHub CLI (`gh`, logged in),
 and a Claude credential (`claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`).
 
@@ -93,17 +116,18 @@ export CLAUDE_CODE_OAUTH_TOKEN=...                                        # term
 uv run dar worker
 ```
 
-In the target repo, add a `.dar.yaml` (see `examples/dar.yaml`) naming its quality gate. Then:
+In the target repo, add a `.dar.yaml` (see `examples/dar.yaml`) naming its
+quality gate, and write a plan (see `examples/plan.sh`). Then:
 
 ```bash
 uv run dar run ~/code/my-repo "Add input validation to the signup handler" --wait
-uv run dar plan run examples/plan.yaml ~/code/my-repo --wait
+uv run dar plan run ~/code/my-repo expense-cli --wait
 uv run dar plan status expense-cli
 uv run dar list | dar show <run-id> | dar tail <run-id> -f | dar stats | dar cancel <run-id>
 ```
 
-Add `--no-sandbox` to run the agent directly on your machine (no Docker), and
-`--no-pr` to skip pushing.
+Add `--no-sandbox` to run the agent directly on your machine (no Docker; needs
+`ml` on your PATH if the repo uses mulch), and `--no-pr` to skip pushing.
 
 ## Development
 
@@ -118,16 +142,18 @@ pytest with an 85% coverage floor, a 400-line file limit, zero debt markers,
 pylint duplicate-code, deptry, and the structure of `AGENTS.md`. CI runs the
 same script on every push and pull request.
 
-Tests use no mocks of this project's code: real git repositories, a real
-Temporal dev server, and `tests/fake_agent.py`, a scripted program that speaks
-the same JSONL protocol as the real runner (success, crash, rate limit, slow,
-merge conflict and more), so the process handling, git state and workflows
-are all exercised for real without calling the API.
+Tests use no mocks of this project's code: real git repositories, the real
+`sd` and `ml` CLIs, a real Temporal dev server, and `tests/fake_agent.py`, a
+scripted program that speaks the same JSONL protocol as the real runner
+(success, crash, rate limit, slow, merge conflict, recording and reading mulch
+lessons and more), so the process handling, git state and workflows are all
+exercised for real without calling the API.
 
 ## Limitations
 
 - One step at a time; no parallel steps.
 - No live steering: cancel and re-run.
+- `dar plan status` shows the steps of the current execution; `sd list --label <plan> --all` shows the whole plan.
 - If the worker is killed with `SIGKILL`, an orphaned container can outlive it
   until the retry starts a new one; containers are labelled
   `durable-agent-runner.run_id=<id>` for cleanup.

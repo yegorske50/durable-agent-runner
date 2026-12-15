@@ -16,8 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths, sandbox
-from .events import Event as Event
-from .events import EventFormatError, append_event, parse_line
+from .events import Event, EventFormatError, append_event, parse_line
 
 EventCallback = Callable[[Event], Awaitable[None]]
 DEFAULT_RUNNER = [sys.executable, "-m", "durable_agent_runner.runner"]
@@ -28,14 +27,6 @@ class AgentExit:
     exit_code: int
     session_id: str | None
     resets_at: object
-    events_written: int
-
-
-def runner_env(settings: Mapping[str, str]) -> dict[str, str]:
-    """Host environment plus the ``DAR_*`` runner settings."""
-    env = dict(os.environ)
-    env.update(settings)
-    return env
 
 
 async def run_agent(
@@ -48,7 +39,7 @@ async def run_agent(
     runner_cmd: list[str] | None = None,
     on_event: EventCallback | None = None,
 ) -> AgentExit:
-    env = runner_env(settings)
+    env = {**os.environ, **settings}
     if sandboxed:
         sandbox.require_credential(env)
         argv = sandbox.docker_run_argv(run_id, repo, sorted(sandbox.filter_env(env)))
@@ -85,7 +76,6 @@ async def _pump(
     assert proc.stdout is not None
     session_id: str | None = None
     resets_at: object = None
-    written = 0
     line_number = 0
     async for raw in proc.stdout:
         line_number += 1
@@ -99,14 +89,13 @@ async def _pump(
                 garbage.write(f"{exc}: {text}\n")
             continue
         append_event(events_path, event)
-        written += 1
         session_id = event.session_id or session_id
         if event.kind == "rate_limited":
             resets_at = event.data.get("resets_at")
         if on_event is not None:
             await on_event(event)
     exit_code = await proc.wait()
-    return AgentExit(exit_code, session_id, resets_at, written)
+    return AgentExit(exit_code, session_id, resets_at)
 
 
 async def _stop(proc: asyncio.subprocess.Process, run_id: str, sandboxed: bool) -> None:

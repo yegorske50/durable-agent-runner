@@ -53,7 +53,7 @@ async def test_keeps_invalid_stdout_out_of_the_event_log(tmp_path: Path) -> None
     valid = Event.now(0, "error", {"message": "x"}).to_line()
     script.write_text(f"print('debug noise')\nprint({valid!r})\n")
     run_dir = paths.run_dir("r-2")
-    out = await run_agent(
+    await run_agent(
         run_id="r-2",
         repo=tmp_path,
         run_dir=run_dir,
@@ -61,7 +61,7 @@ async def test_keeps_invalid_stdout_out_of_the_event_log(tmp_path: Path) -> None
         sandboxed=False,
         runner_cmd=[sys.executable, str(script)],
     )
-    assert out.events_written == 1
+    assert len(read_events(run_dir / paths.EVENTS_FILE)) == 1
     assert "debug noise" in (run_dir / paths.GARBAGE_LOG).read_text()
 
 
@@ -138,7 +138,3 @@ def test_docker_args_for_gate_override_entrypoint(tmp_path: Path) -> None:
     argv = sandbox.docker_run_argv("r-9", tmp_path, [], command="pytest -q", suffix="gate")
     assert argv[-4:] == ["bash", sandbox.IMAGE, "-lc", "pytest -q"]
     assert "dar-r-9-gate" in argv
-
-
-def test_build_image_args(tmp_path: Path) -> None:
-    assert sandbox.build_image_argv(tmp_path)[:4] == ["docker", "build", "-t", sandbox.IMAGE]

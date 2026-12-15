@@ -1,4 +1,4 @@
-"""Activities for plans: run ids, the integration branch, progress, and the final PR."""
+"""Activities for plans: run ids, the integration branch, the next step, the final PR."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 
 from temporalio import activity
 
-from .. import delivery, gitops, ids
-from ..plan import plan_branch
+from .. import delivery, gitops, ids, seeds
+from .models import NextStep
 
 
 class PlanActivities:
@@ -19,23 +19,26 @@ class PlanActivities:
         return ids.new_run_id()
 
     @activity.defn(name="ensure_plan_branch")
-    async def ensure_plan_branch(self, source: str, base_branch: str, plan_id: str) -> str:
-        return await asyncio.to_thread(delivery.ensure_plan_branch, source, base_branch, plan_id)
+    async def ensure_plan_branch(self, source: str, base_branch: str, plan: str) -> str:
+        return await asyncio.to_thread(delivery.ensure_plan_branch, source, base_branch, plan)
 
-    @activity.defn(name="completed_steps")
-    async def completed_steps(self, source: str, plan_id: str) -> list[str]:
-        return await asyncio.to_thread(delivery.completed_steps, source, plan_id)
+    @activity.defn(name="next_step")
+    async def next_step(self, source: str, plan: str) -> NextStep:
+        """Ask seeds, on the plan branch, which step is ready next."""
+
+        def _read() -> NextStep:
+            with gitops.temporary_clone(source, delivery.plan_branch(plan)) as repo:
+                return NextStep(seeds.next_step(repo, plan), seeds.open_count(repo, plan))
+
+        return await asyncio.to_thread(_read)
 
     @activity.defn(name="open_plan_pr")
-    async def open_plan_pr(self, source: str, base_branch: str, plan_id: str, title: str) -> str:
+    async def open_plan_pr(self, source: str, base_branch: str, plan: str) -> str:
         def _open() -> str:
-            with gitops.temporary_clone(source, plan_branch(plan_id)) as repo:
+            branch = delivery.plan_branch(plan)
+            with gitops.temporary_clone(source, branch) as repo:
                 with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as body:
-                    body.write(
-                        f"All steps of plan `{plan_id}` completed by durable-agent-runner.\n"
-                    )
-                return delivery.open_pr(
-                    repo, base_branch, plan_branch(plan_id), title, Path(body.name)
-                )
+                    body.write(f"Every step of plan `{plan}` was merged by durable-agent-runner.\n")
+                return delivery.open_pr(repo, base_branch, branch, f"Plan: {plan}", Path(body.name))
 
         return await asyncio.to_thread(_open)

@@ -19,6 +19,7 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
     from ..outcomes import Outcome
@@ -36,16 +37,8 @@ AGENT_RETRY = RetryPolicy(
 
 @workflow.defn
 class AgentRunWorkflow:
-    def __init__(self) -> None:
-        self._stage = "pending"
-
-    @workflow.query
-    def stage(self) -> str:
-        return self._stage
-
     @workflow.run
     async def run(self, inp: RunInput) -> RunOutput:
-        self._stage = "preparing"
         prep = await workflow.execute_activity_method(
             RunActivities.prepare,
             inp,
@@ -57,7 +50,6 @@ class AgentRunWorkflow:
         gate_exit: int | None = None
         cancelled = False
         try:
-            self._stage = "agent"
             agent = await workflow.execute_activity_method(
                 RunActivities.run_agent,
                 args=[inp, prep],
@@ -67,7 +59,6 @@ class AgentRunWorkflow:
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
             if agent.exit_code == 0:
-                self._stage = "gate"
                 gate_exit = await workflow.execute_activity_method(
                     RunActivities.run_gate,
                     args=[inp, prep],
@@ -79,12 +70,11 @@ class AgentRunWorkflow:
         except ActivityError as err:
             if isinstance(err.cause, ApplicationError) and err.cause.type == RATE_LIMITED_ERROR:
                 agent = None  # retries exhausted while rate limited; classify says so
-            elif _is_cancellation(err):
+            elif isinstance(err.cause, TemporalCancelledError):
                 cancelled = True
             else:
                 raise
 
-        self._stage = "classifying"
         result = await workflow.execute_activity_method(
             RunActivities.classify_run,
             args=[inp, prep, agent, gate_exit, cancelled],
@@ -92,9 +82,8 @@ class AgentRunWorkflow:
             retry_policy=SHORT_RETRY,
         )
 
-        delivered = Delivered(ok=False, reason="not delivered")
+        delivered = Delivered(ok=False, reason=result.reason)
         if result.outcome == Outcome.SUCCEEDED and inp.deliver != "none":
-            self._stage = "delivering"
             delivered = await workflow.execute_activity_method(
                 RunActivities.deliver,
                 args=[inp, prep, result],
@@ -108,24 +97,12 @@ class AgentRunWorkflow:
             start_to_close_timeout=timedelta(minutes=5),
             retry_policy=SHORT_RETRY,
         )
-        self._stage = "done"
-        reason = (
-            result.reason
-            if delivered.ok or result.outcome != Outcome.SUCCEEDED
-            else (delivered.reason)
-        )
         return RunOutput(
             run_id=inp.run_id,
             outcome=str(result.outcome),
-            reason=reason,
+            reason=result.reason if delivered.ok else delivered.reason,
             branch=prep.branch,
+            delivered=delivered.ok,
             pr_url=delivered.pr_url,
             merged_into=delivered.merged_into,
-            delivered=delivered.ok and result.outcome == Outcome.SUCCEEDED,
         )
-
-
-def _is_cancellation(err: ActivityError) -> bool:
-    from temporalio.exceptions import CancelledError as TemporalCancelled
-
-    return isinstance(err.cause, TemporalCancelled)

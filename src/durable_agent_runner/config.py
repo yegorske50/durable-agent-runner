@@ -18,7 +18,6 @@ class ProjectConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quality_gate: str = Field(min_length=1)
-    base_branch: str = Field(default="main", min_length=1)
     model: str = Field(default="sonnet", min_length=1)
     max_turns: int = Field(default=40, ge=1, le=200)
     max_budget_usd: float | None = Field(default=None, gt=0)

@@ -26,8 +26,8 @@ class RunResult(BaseModel):
     run_id: str
     task: str
     source: str
-    plan_id: str | None = None
-    step_id: str | None = None
+    plan: str | None = None
+    seed_id: str | None = None
     outcome: Outcome
     reason: str
     base_branch: str
