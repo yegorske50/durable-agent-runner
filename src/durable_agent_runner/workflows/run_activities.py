@@ -21,7 +21,6 @@ from ..classify import ClassifyInputs, classify
 from ..config import load_config
 from ..events import EXIT_RATE_LIMITED, Event, read_events, utc_now_iso
 from ..outcomes import Outcome, RunResult
-from ..plan import plan_branch
 from ..retry import DEFAULT_MIN_DELAY, UNKNOWN_RESET_DELAY, rate_limit_delay
 from .models import AgentOutcome, Delivered, Prepared, RunInput
 
@@ -44,17 +43,12 @@ class RunActivities:
         base_sha = await asyncio.to_thread(
             gitops.clone_for_run, inp.source, inp.base_branch, inp.run_id, repo
         )
-        config = load_config(repo)
         return Prepared(
             repo=str(repo),
             run_dir=str(run_dir),
             base_sha=base_sha,
             branch=gitops.run_branch(inp.run_id),
-            quality_gate=config.quality_gate,
-            model=config.model,
-            max_turns=config.max_turns,
-            max_budget_usd=config.max_budget_usd,
-            extra_instructions=config.extra_instructions,
+            config=load_config(repo),
             started_at=utc_now_iso(),
         )
 
@@ -69,16 +63,17 @@ class RunActivities:
             latest["session"] = event.session_id or latest["session"]
             activity.heartbeat(latest["session"])
 
+        config = prep.config
         settings = {
             "DAR_TASK": inp.task,
-            "DAR_GATE": prep.quality_gate,
-            "DAR_MODEL": prep.model,
-            "DAR_MAX_TURNS": str(prep.max_turns),
-            "DAR_EXTRA_INSTRUCTIONS": prep.extra_instructions,
+            "DAR_GATE": config.quality_gate,
+            "DAR_MODEL": config.model,
+            "DAR_MAX_TURNS": str(config.max_turns),
+            "DAR_EXTRA_INSTRUCTIONS": config.extra_instructions,
             "DAR_SANDBOXED": "1" if inp.sandboxed else "0",
         }
-        if prep.max_budget_usd is not None:
-            settings["DAR_MAX_BUDGET_USD"] = str(prep.max_budget_usd)
+        if config.max_budget_usd is not None:
+            settings["DAR_MAX_BUDGET_USD"] = str(config.max_budget_usd)
         if resume:
             settings["DAR_RESUME_SESSION"] = resume
 
@@ -123,7 +118,7 @@ class RunActivities:
         return await gate.run_gate(
             run_id=inp.run_id,
             repo=Path(prep.repo),
-            command=prep.quality_gate,
+            command=prep.config.quality_gate,
             log_path=Path(prep.run_dir) / paths.GATE_LOG,
             sandboxed=inp.sandboxed,
         )
@@ -155,8 +150,8 @@ class RunActivities:
             run_id=inp.run_id,
             task=inp.task,
             source=inp.source,
-            plan_id=inp.plan_id,
-            step_id=inp.step_id,
+            plan=inp.plan,
+            seed_id=inp.seed_id,
             outcome=verdict.outcome,
             reason=verdict.reason,
             base_branch=inp.base_branch,
@@ -182,29 +177,29 @@ class RunActivities:
     async def deliver(self, inp: RunInput, prep: Prepared, result: RunResult) -> Delivered:
         repo = Path(prep.repo)
         if inp.deliver == "plan_branch":
-            assert inp.plan_id and inp.step_id, "plan_branch delivery needs plan_id and step_id"
+            assert inp.plan and inp.seed_id, "plan_branch delivery needs plan and seed_id"
             merge = await asyncio.to_thread(
                 delivery.merge_into_plan_branch,
                 repo,
                 run_id=inp.run_id,
                 run_branch=prep.branch,
-                plan_id=inp.plan_id,
-                step_id=inp.step_id,
+                plan=inp.plan,
+                seed_id=inp.seed_id,
             )
             delivered = Delivered(
-                merged_into=plan_branch(inp.plan_id) if merge.ok else None,
                 ok=merge.ok,
                 reason=merge.reason,
+                merged_into=delivery.plan_branch(inp.plan) if merge.ok else None,
             )
         else:
             await asyncio.to_thread(delivery.push_branch, repo, prep.branch)
             body = Path(prep.run_dir) / paths.PR_BODY_FILE
             body.write_text(_pr_body(inp, result), encoding="utf-8")
-            title = inp.title or inp.task.splitlines()[0][:72]
+            title = inp.task.splitlines()[0][:72]
             url = await asyncio.to_thread(
                 delivery.open_pr, repo, inp.base_branch, prep.branch, title, body
             )
-            delivered = Delivered(pr_url=url, reason="pull request opened")
+            delivered = Delivered(ok=True, reason="pull request opened", pr_url=url)
         updated = result.model_copy(
             update={"pr_url": delivered.pr_url, "merged_into": delivered.merged_into}
         )

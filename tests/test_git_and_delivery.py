@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from durable_agent_runner import delivery, gitops
+from durable_agent_runner import delivery, gitops, seeds
 
-from .conftest import git
+from .conftest import git, plan_issues
 
 
 def test_clones_on_a_new_run_branch(origin: str, tmp_path: Path) -> None:
@@ -66,33 +66,48 @@ def _commit_on_run(origin: str, tmp_path: Path, run_id: str, content: str) -> Pa
     return repo
 
 
-def test_merges_into_plan_branch_and_records_step(origin: str, tmp_path: Path) -> None:
-    delivery.ensure_plan_branch(origin, "main", "demo")
-    repo = _commit_on_run(origin, tmp_path, "r-1", "from run one\n")
-    result = delivery.merge_into_plan_branch(
-        repo, run_id="r-1", run_branch="dar/r-1", plan_id="demo", step_id="one"
+def _first_step(origin: str) -> str:
+    with gitops.temporary_clone(origin, "main") as repo:
+        step = seeds.next_step(repo, "demo")
+    assert step is not None
+    return step.seed_id
+
+
+def _merge(repo: Path, run_id: str, seed_id: str) -> delivery.MergeResult:
+    return delivery.merge_into_plan_branch(
+        repo, run_id=run_id, run_branch=f"dar/{run_id}", plan="demo", seed_id=seed_id
     )
-    assert result.ok and result.merge_sha
-    assert delivery.completed_steps(origin, "demo") == ["one"]
 
 
-def test_reports_conflict_and_leaves_plan_branch_unchanged(origin: str, tmp_path: Path) -> None:
-    delivery.ensure_plan_branch(origin, "main", "demo")
-    first = _commit_on_run(origin, tmp_path, "r-1", "version one\n")
-    second = _commit_on_run(origin, tmp_path, "r-2", "version two\n")
-    assert delivery.merge_into_plan_branch(
-        first, run_id="r-1", run_branch="dar/r-1", plan_id="demo", step_id="one"
-    ).ok
-    before = git("rev-parse", "dar-plan/demo", cwd=Path(origin))
+def test_merges_into_plan_branch_and_closes_the_issue(plan_origin: str, tmp_path: Path) -> None:
+    delivery.ensure_plan_branch(plan_origin, "main", "demo")
+    repo = _commit_on_run(plan_origin, tmp_path, "r-1", "from run one\n")
+    result = _merge(repo, "r-1", _first_step(plan_origin))
+    assert result.ok, result.reason
+    assert plan_issues(plan_origin, tmp_path, "closed") == ["Data model"]
 
-    result = delivery.merge_into_plan_branch(
-        second, run_id="r-2", run_branch="dar/r-2", plan_id="demo", step_id="two"
-    )
+
+def test_merge_is_safe_to_retry(plan_origin: str, tmp_path: Path) -> None:
+    delivery.ensure_plan_branch(plan_origin, "main", "demo")
+    repo = _commit_on_run(plan_origin, tmp_path, "r-1", "from run one\n")
+    seed_id = _first_step(plan_origin)
+    assert _merge(repo, "r-1", seed_id).ok
+    head = git("rev-parse", "dar-plan/demo", cwd=Path(plan_origin))
+    assert _merge(repo, "r-1", seed_id).ok
+    assert git("rev-parse", "dar-plan/demo", cwd=Path(plan_origin)) == head
+
+
+def test_reports_conflict_and_leaves_plan_branch_unchanged(
+    plan_origin: str, tmp_path: Path
+) -> None:
+    delivery.ensure_plan_branch(plan_origin, "main", "demo")
+    first = _commit_on_run(plan_origin, tmp_path, "r-1", "version one\n")
+    second = _commit_on_run(plan_origin, tmp_path, "r-2", "version two\n")
+    seed_id = _first_step(plan_origin)
+    assert _merge(first, "r-1", seed_id).ok
+    before = git("rev-parse", "dar-plan/demo", cwd=Path(plan_origin))
+
+    result = _merge(second, "r-2", seed_id)
     assert not result.ok
     assert result.reason == "merge conflict in README.md"
-    assert git("rev-parse", "dar-plan/demo", cwd=Path(origin)) == before
-    assert delivery.completed_steps(origin, "demo") == ["one"]
-
-
-def test_completed_steps_is_empty_without_plan_branch(origin: str) -> None:
-    assert delivery.completed_steps(origin, "never-started") == []
+    assert git("rev-parse", "dar-plan/demo", cwd=Path(plan_origin)) == before

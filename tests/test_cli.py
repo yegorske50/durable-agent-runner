@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from typer.testing import CliRunner
 
@@ -75,10 +73,10 @@ def test_stats_counts_outcomes_and_tokens() -> None:
     assert "runs: 3  tokens: 30  estimated cost: $1.50" in out
 
 
-def test_plan_run_reports_invalid_plan_in_one_line(tmp_path: Path) -> None:
-    out = runner.invoke(app, ["plan", "run", str(tmp_path / "missing.yaml"), "repo"])
+def test_plan_run_rejects_a_plan_name_that_is_not_a_slug() -> None:
+    out = runner.invoke(app, ["plan", "run", "repo", "Not A Label"])
     assert out.exit_code == 1
-    assert out.stderr.startswith("error: plan file not found")
+    assert out.stderr.startswith("error: plan name 'Not A Label' must be lowercase")
 
 
 def test_reports_unreachable_temporal(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,14 +7,20 @@ only protocol events (see ``events.py``); diagnostics go to stderr.
 Rate limits are detected from the SDK's typed ``RateLimitEvent`` (status
 ``rejected``), which carries the reset time, with a text match on error results
 as a fallback. Either way the runner prints a ``rate_limited`` event and exits 2.
+
+If the repo uses mulch (it has a ``.mulch/`` folder), the output of ``ml prime``
+is added to the system prompt, so the agent starts with the lessons earlier
+steps recorded, and is asked to record its own before it commits.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
@@ -40,6 +46,13 @@ You are working in an isolated copy of a git repository.
 4. Never run git push.
 5. If the task is ambiguous or impossible as written, make no changes and explain why
    in your final message.
+"""
+
+LESSONS_HEADER = """
+## Lessons from earlier work (mulch)
+Use these. Before you commit, record anything the next step should know with
+`ml record`, as described below, and commit the .mulch changes with your work.
+
 """
 
 RATE_LIMIT_PHRASES = ("usage limit", "rate limit")
@@ -77,10 +90,28 @@ def read_settings(environ: Mapping[str, str]) -> RunnerSettings:
         raise RunnerConfigError(f"DAR_{str(first['loc'][0]).upper()}: {first['msg']}") from exc
 
 
-def build_options(settings: RunnerSettings, cwd: str) -> ClaudeAgentOptions:
+def mulch_lessons(cwd: str) -> str:
+    """``ml prime`` output for this repo, or "" if the repo doesn't use mulch."""
+    mulch = Path(cwd) / ".mulch"
+    if not mulch.is_dir():
+        return ""
+    # git doesn't keep empty folders, so a fresh clone of a repo with no lessons
+    # yet lacks this one, and `ml record` fails without it.
+    (mulch / "expertise").mkdir(exist_ok=True)
+    proc = subprocess.run(
+        ["ml", "prime"], cwd=cwd, capture_output=True, text=True, timeout=60, check=False
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ml prime failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def build_options(settings: RunnerSettings, cwd: str, lessons: str = "") -> ClaudeAgentOptions:
     rules = RUNNER_RULES.format(gate=settings.gate)
     if settings.extra_instructions:
         rules += "\n" + settings.extra_instructions
+    if lessons:
+        rules += LESSONS_HEADER + lessons
     return ClaudeAgentOptions(
         cwd=cwd,
         model=settings.model,
@@ -181,7 +212,8 @@ async def run(settings: RunnerSettings, cwd: str) -> int:
         ]
     )
     try:
-        async for message in query(prompt=settings.task, options=build_options(settings, cwd)):
+        options = build_options(settings, cwd, mulch_lessons(cwd))
+        async for message in query(prompt=settings.task, options=options):
             events = to_events(message, out.seq)
             out.emit(events)
             if out.last_kind == "rate_limited":

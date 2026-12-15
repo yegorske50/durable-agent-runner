@@ -10,22 +10,18 @@ from pathlib import Path
 import pytest
 from temporalio.testing import WorkflowEnvironment
 
-from durable_agent_runner import paths
+from durable_agent_runner import delivery, gitops, paths, seeds
 from durable_agent_runner.outcomes import RunResult
 from durable_agent_runner.worker import build_worker
 from durable_agent_runner.workflows.models import RunInput, RunOutput
 from durable_agent_runner.workflows.run_workflow import AgentRunWorkflow
 
+from .conftest import plan_issues
+
 
 def _input(origin: str, run_id: str, task: str = "Add a file", **kw: object) -> RunInput:
-    return RunInput(
-        run_id=run_id,
-        source=origin,
-        task=task,
-        sandboxed=False,
-        deliver="none",
-        **kw,  # type: ignore[arg-type]
-    )
+    defaults: dict[str, object] = {"sandboxed": False, "deliver": "none"}
+    return RunInput(run_id=run_id, source=origin, task=task, **{**defaults, **kw})  # type: ignore[arg-type]
 
 
 async def _run(env: WorkflowEnvironment, queue: str, cmd: list[str], inp: RunInput) -> RunOutput:
@@ -149,28 +145,21 @@ async def test_cancel_stops_the_agent(
     assert lines[-1]["kind"] != "result"
 
 
-async def test_plan_branch_delivery_merges_and_records_step(
+async def test_plan_branch_delivery_merges_and_closes_the_issue(
     temporal_env: WorkflowEnvironment,
     task_queue: str,
-    origin: str,
+    plan_origin: str,
     fake_agent_cmd: list[str],
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    from durable_agent_runner import delivery
-
-    monkeypatch.setenv("DAR_FAKE_SCENARIO", "success")
-    branch = delivery.ensure_plan_branch(origin, "main", "demo")
-    inp = RunInput(
-        run_id="r-7",
-        source=origin,
-        task="Step one",
-        base_branch=branch,
-        sandboxed=False,
-        deliver="plan_branch",
-        plan_id="demo",
-        step_id="one",
-    )
+    branch = delivery.ensure_plan_branch(plan_origin, "main", "demo")
+    with gitops.temporary_clone(plan_origin, branch) as repo:
+        step = seeds.next_step(repo, "demo")
+    assert step is not None
+    inp = _input(
+        plan_origin, "r-7", step.task, base_branch=branch, deliver="plan_branch",
+        plan="demo", seed_id=step.seed_id,
+    )  # fmt: skip
     out = await _run(temporal_env, task_queue, fake_agent_cmd, inp)
-    assert out.outcome == "succeeded"
     assert out.delivered and out.merged_into == "dar-plan/demo"
-    assert delivery.completed_steps(origin, "demo") == ["one"]
+    assert plan_issues(plan_origin, tmp_path, "closed") == ["Data model"]

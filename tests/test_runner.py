@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import (
@@ -22,6 +23,7 @@ from durable_agent_runner.runner import (
     RunnerConfigError,
     build_options,
     detect_rate_limit_text,
+    mulch_lessons,
     read_settings,
     to_events,
 )
@@ -138,3 +140,37 @@ def test_exits_one_when_misconfigured() -> None:
 
 def test_rules_quote_the_gate() -> None:
     assert "{gate}" in RUNNER_RULES
+
+
+def test_no_lessons_when_the_repo_does_not_use_mulch(tmp_path: Path) -> None:
+    assert mulch_lessons(str(tmp_path)) == ""
+
+
+def test_primes_lessons_from_mulch_into_the_system_prompt(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["ml", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["ml", "record", "api", "--type", "convention", "Return 404 for unknown ids"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    lessons = mulch_lessons(str(tmp_path))
+    assert "Return 404 for unknown ids" in lessons
+    options = build_options(read_settings(ENV), str(tmp_path), lessons)
+    assert isinstance(options.system_prompt, dict)
+    prompt = options.system_prompt.get("append", "")
+    assert "Lessons from earlier work (mulch)" in prompt and "Return 404" in prompt
+
+
+def test_fails_loudly_when_mulch_is_broken(tmp_path: Path) -> None:
+    (tmp_path / ".mulch").mkdir()
+    with pytest.raises(RuntimeError, match="ml prime failed"):
+        mulch_lessons(str(tmp_path))
+
+
+def test_restores_the_expertise_folder_a_fresh_clone_lacks(tmp_path: Path) -> None:
+    subprocess.run(["ml", "init"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / ".mulch" / "expertise").rmdir()  # what `git clone` gives you
+    mulch_lessons(str(tmp_path))
+    assert (tmp_path / ".mulch" / "expertise").is_dir()

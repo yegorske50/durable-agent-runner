@@ -7,6 +7,8 @@ real process handling, git state and classification without calling Claude.
 Scenario: ``DAR_FAKE_SCENARIO``, or per task via ``DAR_FAKE_SCENARIOS_FILE``
 (a JSON object mapping the task's first line to a scenario).
 Every call appends ``<scenario> resume=<session or ->`` to ``$DAR_HOME/fake_calls.log``.
+The ``learn`` and ``recall`` scenarios use the real ``ml`` CLI, to show lessons
+recorded in one step reach the next one through git.
 """
 
 import json
@@ -18,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 SESSION = "fake-session"
+LESSON = "Run pytest with -q in this repo"
 
 
 class Out:
@@ -104,6 +107,13 @@ def main() -> int:
             out.emit("rate_limited", {"resets_at": None, "session_id": SESSION})
             return 2
         commit(f"{slug}.txt", "done after the limit reset\n", f"fake: {slug} after reset")
+    elif scenario == "learn":
+        Path(".mulch/expertise").mkdir(exist_ok=True)  # as the real runner does
+        subprocess.run(["ml", "record", "testing", "--type", "convention", LESSON], check=True)
+        commit(f"{slug}.txt", "done, and recorded a lesson\n", f"fake: {slug} with a lesson")
+    elif scenario == "recall":
+        lessons = subprocess.run(["ml", "prime"], capture_output=True, text=True, check=True)
+        commit("recalled.txt", lessons.stdout, f"fake: {slug} read the lessons")
     elif scenario == "slow":
         for i in range(120):
             out.emit("assistant_text", {"text": f"thinking {i}"})
