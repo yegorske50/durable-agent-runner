@@ -11,6 +11,13 @@ A plan is a YAML file::
       - id: routes
         title: Login and logout routes
         task: Add ...
+      - id: docs
+        title: API docs
+        task: Document ...
+        depends_on: [model]   # runs in parallel with routes
+
+A step without ``depends_on`` waits for the step before it, so a plan with no
+``depends_on`` runs strictly in order. See ``schedule.py``.
 
 Progress lives in git, on the plan's integration branch, in
 ``.dar/plans/<plan_id>.json``. Each finished step's merge commit and its
@@ -26,6 +33,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .schedule import ScheduleError, resolve
+
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 STATE_DIR = ".dar/plans"
 
@@ -40,6 +49,7 @@ class PlanStep(BaseModel):
     id: str
     title: str = Field(min_length=1)
     task: str = Field(min_length=1)
+    depends_on: list[str] | None = None
 
     @field_validator("id")
     @classmethod
@@ -75,6 +85,10 @@ class Plan(BaseModel):
             if step.id in seen:
                 raise ValueError(f"duplicate step id: {step.id}")
             seen.add(step.id)
+        try:
+            resolve([(step.id, step.depends_on) for step in steps])
+        except ScheduleError as exc:
+            raise ValueError(str(exc)) from exc
         return steps
 
     @property
