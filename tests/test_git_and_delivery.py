@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -96,3 +97,68 @@ def test_reports_conflict_and_leaves_plan_branch_unchanged(origin: str, tmp_path
 
 def test_completed_steps_is_empty_without_plan_branch(origin: str) -> None:
     assert delivery.completed_steps(origin, "never-started") == []
+
+
+def _commit_file_on_run(origin: str, tmp_path: Path, run_id: str) -> Path:
+    repo = tmp_path / run_id
+    gitops.clone_for_run(origin, delivery.plan_branch("demo"), run_id, repo)
+    (repo / f"{run_id}.txt").write_text(f"from {run_id}\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", f"{run_id} work", cwd=repo)
+    return repo
+
+
+def test_parallel_merges_all_land_on_plan_branch(origin: str, tmp_path: Path) -> None:
+    delivery.ensure_plan_branch(origin, "main", "demo")
+    runs = [f"r-{i}" for i in range(4)]
+    repos = [_commit_file_on_run(origin, tmp_path, run_id) for run_id in runs]
+
+    def merge(item: tuple[str, Path]) -> delivery.MergeResult:
+        run_id, repo = item
+        return delivery.merge_into_plan_branch(
+            repo, run_id=run_id, run_branch=f"dar/{run_id}", plan_id="demo", step_id=run_id
+        )
+
+    with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        results = list(pool.map(merge, zip(runs, repos, strict=True)))
+
+    assert all(result.ok for result in results)
+    assert delivery.completed_steps(origin, "demo") == runs
+    tree = git("ls-tree", "--name-only", "dar-plan/demo", cwd=Path(origin)).split()
+    assert {f"{run_id}.txt" for run_id in runs} <= set(tree)
+
+
+def _reject_plan_pushes(origin: str, times: int) -> Path:
+    counter = Path(origin) / "rejections"
+    hook = Path(origin) / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'n=$(cat "{counter}" 2>/dev/null || echo 0)\n'
+        f'if [ "$n" -lt {times} ]; then echo $((n + 1)) > "{counter}"; '
+        'echo "rejected for test" >&2; exit 1; fi\n'
+    )
+    hook.chmod(0o755)
+    return counter
+
+
+def test_retries_rejected_push_on_fresh_tip(origin: str, tmp_path: Path) -> None:
+    delivery.ensure_plan_branch(origin, "main", "demo")
+    repo = _commit_file_on_run(origin, tmp_path, "r-1")
+    counter = _reject_plan_pushes(origin, times=2)
+    result = delivery.merge_into_plan_branch(
+        repo, run_id="r-1", run_branch="dar/r-1", plan_id="demo", step_id="one"
+    )
+    assert result.ok
+    assert counter.read_text().strip() == "2"
+    assert delivery.completed_steps(origin, "demo") == ["one"]
+
+
+def test_gives_up_after_repeated_push_rejections(origin: str, tmp_path: Path) -> None:
+    delivery.ensure_plan_branch(origin, "main", "demo")
+    repo = _commit_file_on_run(origin, tmp_path, "r-1")
+    _reject_plan_pushes(origin, times=delivery.PUSH_ATTEMPTS)
+    with pytest.raises(delivery.DeliveryError, match=f"rejected {delivery.PUSH_ATTEMPTS} times"):
+        delivery.merge_into_plan_branch(
+            repo, run_id="r-1", run_branch="dar/r-1", plan_id="demo", step_id="one"
+        )
+    assert delivery.completed_steps(origin, "demo") == []
