@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from durable_agent_runner import schedule
 from durable_agent_runner.config import ConfigError, load_config
 from durable_agent_runner.ids import is_run_id, new_run_id
 from durable_agent_runner.plan import (
@@ -94,3 +96,46 @@ def test_round_trips_plan_state(tmp_path: Path) -> None:
     )
     write_state(tmp_path, state)
     assert read_state(tmp_path, "demo").completed_ids() == {"one"}
+
+
+PARALLEL_PLAN = """\
+id: demo
+title: Demo
+steps:
+  - {id: one, title: First, task: Do one}
+  - {id: two, title: Second, task: Do two, depends_on: [one]}
+  - {id: three, title: Third, task: Do three, depends_on: [one]}
+  - {id: four, title: Fourth, task: Do four}
+"""
+
+
+def test_resolves_explicit_and_implicit_dependencies(tmp_path: Path) -> None:
+    path = tmp_path / "plan.yaml"
+    path.write_text(PARALLEL_PLAN)
+    plan = load_plan(path)
+    deps = schedule.resolve([(s.id, s.depends_on) for s in plan.steps])
+    # four has no depends_on, so it waits for the step before it.
+    assert deps == {"one": (), "two": ("one",), "three": ("one",), "four": ("three",)}
+
+
+@pytest.mark.parametrize(
+    ("deps", "message"),
+    [
+        ("[four]", "two depends on four, which is not an earlier step"),
+        ("[two]", "two depends on itself"),
+        ("[one, one]", "two lists a dependency twice"),
+    ],
+)
+def test_rejects_invalid_dependencies(tmp_path: Path, deps: str, message: str) -> None:
+    path = tmp_path / "plan.yaml"
+    path.write_text(PARALLEL_PLAN.replace("depends_on: [one]", f"depends_on: {deps}", 1))
+    with pytest.raises(PlanError, match=re.escape(message)):
+        load_plan(path)
+
+
+def test_lists_ready_steps_in_plan_order() -> None:
+    deps = schedule.resolve([("a", []), ("b", []), ("c", ["a", "b"]), ("d", None)])
+    assert schedule.ready(deps, finished=set(), started=set()) == ["a", "b"]
+    assert schedule.ready(deps, finished={"a"}, started={"a", "b"}) == []
+    assert schedule.ready(deps, finished={"a", "b"}, started={"a", "b"}) == ["c"]
+    assert schedule.ready(deps, finished={"a", "b", "c"}, started={"a", "b", "c"}) == ["d"]

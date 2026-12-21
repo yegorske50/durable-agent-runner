@@ -6,6 +6,9 @@ real process handling, git state and classification without calling Claude.
 
 Scenario: ``DAR_FAKE_SCENARIO``, or per task via ``DAR_FAKE_SCENARIOS_FILE``
 (a JSON object mapping the task's first line to a scenario).
+``rendezvous`` succeeds only if ``DAR_FAKE_RENDEZVOUS`` (default 2) rendezvous
+runs are alive at the same time (within ``DAR_FAKE_RENDEZVOUS_TIMEOUT`` seconds,
+default 30), which proves steps really ran in parallel.
 Every call appends ``<scenario> resume=<session or ->`` to ``$DAR_HOME/fake_calls.log``.
 """
 
@@ -65,6 +68,17 @@ def scenario_for(task: str) -> str:
     return os.environ.get("DAR_FAKE_SCENARIO", "success")
 
 
+def rendezvous(home: Path, slug: str) -> bool:
+    (home / f".rendezvous.{slug}").write_text("here")
+    wanted = int(os.environ.get("DAR_FAKE_RENDEZVOUS", "2"))
+    timeout_s = float(os.environ.get("DAR_FAKE_RENDEZVOUS_TIMEOUT", "30"))
+    for _ in range(int(timeout_s * 10)):
+        if len(list(home.glob(".rendezvous.*"))) >= wanted:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def main() -> int:
     task = os.environ.get("DAR_TASK", "")
     home = Path(os.environ["DAR_HOME"])
@@ -92,6 +106,11 @@ def main() -> int:
         Path(f"{slug}.txt").write_text("never committed\n")
     elif scenario == "gate_fail":
         commit("GATE_FAIL", "the gate checks for this file\n", "fake: break the gate")
+    elif scenario == "rendezvous":
+        if not rendezvous(home, slug):
+            out.emit("error", {"message": "no parallel peer arrived"})
+            return 1
+        commit(f"{slug}.txt", f"done: {task}\n", f"fake: {slug}")
     elif scenario == "crash":
         return 1
     elif scenario == "rate_limited":

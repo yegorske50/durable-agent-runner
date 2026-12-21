@@ -108,6 +108,9 @@ def plan_run(
     base: Annotated[str, typer.Option(help="Branch the plan starts from")] = "main",
     no_sandbox: Annotated[bool, typer.Option("--no-sandbox")] = False,
     no_pr: Annotated[bool, typer.Option("--no-pr", help="Don't open the final PR")] = False,
+    max_parallel: Annotated[
+        int, typer.Option(min=1, help="Most steps (containers) running at once")
+    ] = 4,
     wait: Annotated[bool, typer.Option(help="Wait for the result")] = False,
 ) -> None:
     """Start a plan, or resume a blocked one (finished steps are skipped)."""
@@ -119,10 +122,11 @@ def plan_run(
         plan_id=plan.id,
         title=plan.title,
         source=_source(source),
-        steps=[PlanStepInput(s.id, s.title, s.task) for s in plan.steps],
+        steps=[PlanStepInput(s.id, s.title, s.task, s.depends_on) for s in plan.steps],
         base_branch=base,
         sandboxed=not no_sandbox,
         open_pr=not no_pr,
+        max_parallel=max_parallel,
     )
     client = _client()
 

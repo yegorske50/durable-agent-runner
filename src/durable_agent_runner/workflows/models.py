@@ -67,6 +67,8 @@ class PlanStepInput:
     id: str
     title: str
     task: str
+    # None: wait for the previous step. A list (even empty) replaces that default.
+    depends_on: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ class PlanInput:
     base_branch: str = "main"
     sandboxed: bool = True
     open_pr: bool = True
+    max_parallel: int = 4
 
 
 @dataclass
@@ -95,5 +98,6 @@ class PlanOutput:
     status: Literal["succeeded", "blocked"]
     reason: str
     blocked_step: str | None = None
+    blocked_steps: list[str] = field(default_factory=list)
     pr_url: str | None = None
     steps: list[StepStatus] = field(default_factory=list)

@@ -46,6 +46,7 @@ flowchart LR
 - **Worker crash mid-step.** The agent activity heartbeats every event, and every 15 seconds while the agent is quiet. If the worker dies, the heartbeat times out (2 min) and Temporal retries the activity elsewhere. The heartbeat carries the Claude **session id**, so the retry resumes the same conversation in the same clone instead of starting over.
 - **API usage limit.** The runner turns the SDK's `RateLimitEvent` (status `rejected`, with a reset time) into a `rate_limited` event and exits 2. The activity raises a retryable `RateLimited` error whose `next_retry_delay` is **computed from the reset time** (plus a margin, clamped between a minimum and 6 hours), so Temporal sleeps until the limit resets instead of burning retries on a fixed backoff.
 - **Every other failure is non-retryable.** A crash, a failing gate or uncommitted work is classified, not retried, so a broken task can't loop and burn tokens.
+- **Parallel steps.** A step can declare `depends_on: [ids]` (earlier steps only). Every step whose dependencies have finished starts at once as its own child workflow and container, up to `--max-parallel` (default 4). Steps without `depends_on` wait for the step before them, so older plans still run in order. Parallel steps merge into the plan branch independently; if another step pushed first, the merge is redone on the new tip. Two parallel steps that edit the same lines produce a merge conflict, which blocks the later one like any other failure. When a step fails, no new steps start, running ones finish and keep their work, and the plan ends `blocked`.
 - **Plan resume.** Each finished step's merge commit and its entry in `.dar/plans/<id>.json` are pushed together to the plan branch. Re-running the plan reads that file and skips those steps.
 - **Cancel.** `dar cancel <run>` reaches the activity through its next heartbeat (throttled to at most 5 s), which stops the container. The outcome is `cancelled`.
 
@@ -126,7 +127,7 @@ are all exercised for real without calling the API.
 
 ## Limitations
 
-- One step at a time; no parallel steps.
+- Parallelism is per plan and capped by `--max-parallel`; there is no global limit across plans on one worker.
 - No live steering: cancel and re-run.
 - If the worker is killed with `SIGKILL`, an orphaned container can outlive it
   until the retry starts a new one; containers are labelled
